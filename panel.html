@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Meowpector</title>
+  <link rel="stylesheet" href="panel.css">
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
+          <defs><clipPath id="head"><path d="M6 14 7.5 4.5 13.5 9.5h5l6-5L26 14c1.3 1.7 2 3.6 2 5.6C28 25 22.6 28 16 28S4 25 4 19.6c0-2 .7-3.9 2-5.6Z"/></clipPath></defs>
+          <g clip-path="url(#head)">
+            <rect width="32" height="32" fill="#fff"/>
+            <circle cx="7" cy="8" r="8.5" fill="#E8925A"/>
+            <circle cx="28" cy="27" r="8" fill="#34466F"/>
+          </g>
+          <path d="M6 14 7.5 4.5 13.5 9.5h5l6-5L26 14c1.3 1.7 2 3.6 2 5.6C28 25 22.6 28 16 28S4 25 4 19.6c0-2 .7-3.9 2-5.6Z" fill="none" stroke="#34466F" stroke-width="1.8" stroke-linejoin="round"/>
+          <circle cx="11.5" cy="18" r="1.4" fill="#34466F"/>
+          <circle cx="20.5" cy="18" r="1.4" fill="#34466F"/>
+        </svg>
+        <span class="name">Meowpector</span>
+      </div>
+      <div class="page" id="pageUrl"></div>
+      <div class="top-actions">
+        <label class="check" title="Keep requests when the page reloads or navigates">
+          <input type="checkbox" id="preserve"> Preserve log
+        </label>
+        <button class="btn" id="btnClear">Clear</button>
+        <button class="btn icon" id="btnPopout" title="Open in a tab" aria-label="Open in a tab"></button>
+      </div>
+    </header>
+
+    <nav class="views" role="tablist">
+      <button role="tab" data-view="requests">Requests <span class="tally" id="tReq"></span></button>
+      <button role="tab" data-view="insights">Insights <span class="tally" id="tIns"></span></button>
+    </nav>
+
+    <section class="view requests" id="vRequests">
+      <div class="toolbar">
+        <label class="search">
+          <span class="search-icon" aria-hidden="true"></span>
+          <input id="q" type="search" placeholder="Filter by URL, method, or status" autocomplete="off" spellcheck="false"
+                 title="Space-separated terms must all match. Prefix with - to exclude, e.g. -analytics">
+        </label>
+        <div class="seg" id="methods" role="group" aria-label="Method"></div>
+        <select id="statusFilter" aria-label="Status filter"></select>
+        <button class="btn rec" id="btnPause"></button>
+      </div>
+      <div class="split" id="split">
+        <div class="list">
+          <div class="thead" role="row">
+            <span>Method</span><span>Path</span><span class="r">Status</span><span class="r">Time</span><span class="r">Size</span>
+          </div>
+          <div class="rows" id="rows" role="grid"></div>
+        </div>
+        <aside class="detail" id="detail" aria-live="polite"></aside>
+      </div>
+    </section>
+
+    <section class="view insights" id="vInsights" hidden></section>
+
+    <footer class="statusbar">
+      <span class="rec-state" id="recState"></span>
+      <span id="sbStats"></span>
+      <span class="keys"><kbd>/</kbd> search <kbd>↑</kbd><kbd>↓</kbd> move <kbd>Esc</kbd> close</span>
+    </footer>
+  </div>
+  <div id="toast" role="status" aria-live="polite"></div>
+
+  <script src="analyzer.js"></script>
+  <script src="panel.js"></script>
+</body>
+</html>
