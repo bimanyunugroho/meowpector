@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="id">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -7,8 +7,8 @@
   <link rel="stylesheet" href="panel.css">
 </head>
 <body>
-  <div class="app">
-    <header class="topbar">
+  <div class="shell">
+    <aside class="rail" aria-label="Navigasi">
       <div class="brand">
         <svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
           <defs><clipPath id="head"><path d="M6 14 7.5 4.5 13.5 9.5h5l6-5L26 14c1.3 1.7 2 3.6 2 5.6C28 25 22.6 28 16 28S4 25 4 19.6c0-2 .7-3.9 2-5.6Z"/></clipPath></defs>
@@ -21,56 +21,86 @@
           <circle cx="11.5" cy="18" r="1.4" fill="#34466F"/>
           <circle cx="20.5" cy="18" r="1.4" fill="#34466F"/>
         </svg>
-        <span class="name">Meowpector</span>
+        <div class="brand-text"><b>Meowpector</b><span>Inspect. Debug. Ship.</span></div>
       </div>
-      <div class="page" id="pageUrl"></div>
-      <div class="top-actions">
-        <label class="check" title="Keep requests when the page reloads or navigates">
+
+      <nav class="nav">
+        <button class="nav-item" data-nav="network" aria-current="page"><span class="ico" data-icon="network"></span><span class="lbl">Network</span><span class="badge" data-badge="network"></span></button>
+        <button class="nav-item" data-nav="console"><span class="ico" data-icon="console"></span><span class="lbl">Console</span><span class="badge" data-badge="console"></span></button>
+        <button class="nav-item" data-nav="insights"><span class="ico" data-icon="insights"></span><span class="lbl">Insights</span><span class="badge" data-badge="insights"></span></button>
+        <button class="nav-item" data-nav="report"><span class="ico" data-icon="report"></span><span class="lbl">Bug report</span></button>
+      </nav>
+
+      <div class="rail-card">
+        <span class="rail-ico" data-icon="report"></span>
+        <p class="rail-title">Menemukan bug?</p>
+        <p class="rail-sub">Kumpulkan request, error, dan analisis dalam satu laporan.</p>
+        <button class="btn primary block" data-nav="report">Buat laporan</button>
+      </div>
+    </aside>
+
+    <div class="main">
+      <header class="topbar">
+        <div class="status" id="status">
+          <span class="rec-dot" id="recDot"></span>
+          <span id="recLabel">Recording</span>
+          <span class="sep">·</span>
+          <span id="reqCount">0 request</span>
+          <span class="sep">·</span>
+          <span class="mono" id="timer">00:00:00</span>
+        </div>
+        <div class="spacer"></div>
+        <label class="check" title="Simpan request saat halaman reload atau pindah">
           <input type="checkbox" id="preserve"> Preserve log
         </label>
+        <button class="btn" id="btnPause"></button>
         <button class="btn" id="btnClear">Clear</button>
-        <button class="btn icon" id="btnPopout" title="Open in a tab" aria-label="Open in a tab"></button>
-      </div>
-    </header>
+        <button class="btn icon" id="btnPopout" title="Buka di tab" aria-label="Buka di tab"></button>
+      </header>
 
-    <nav class="views" role="tablist">
-      <button role="tab" data-view="requests">Requests <span class="tally" id="tReq"></span></button>
-      <button role="tab" data-view="insights">Insights <span class="tally" id="tIns"></span></button>
-    </nav>
+      <section class="cards" id="cards" aria-label="Ringkasan"></section>
 
-    <section class="view requests" id="vRequests">
-      <div class="toolbar">
-        <label class="search">
-          <span class="search-icon" aria-hidden="true"></span>
-          <input id="q" type="search" placeholder="Filter by URL, method, or status" autocomplete="off" spellcheck="false"
-                 title="Space-separated terms must all match. Prefix with - to exclude, e.g. -analytics">
-        </label>
-        <div class="seg" id="methods" role="group" aria-label="Method"></div>
-        <select id="statusFilter" aria-label="Status filter"></select>
-        <button class="btn rec" id="btnPause"></button>
-      </div>
-      <div class="split" id="split">
-        <div class="list">
-          <div class="thead" role="row">
-            <span>Method</span><span>Path</span><span class="r">Status</span><span class="r">Time</span><span class="r">Size</span>
-          </div>
-          <div class="rows" id="rows" role="grid"></div>
+      <section class="view" data-view="network">
+        <div class="toolbar">
+          <div class="seg" id="statusSeg" role="group" aria-label="Filter"></div>
+          <select id="methodSel" aria-label="Method"></select>
+          <label class="search">
+            <span class="ico-sm" data-icon="search"></span>
+            <input id="q" type="search" placeholder="Cari URL, method, atau status" autocomplete="off" spellcheck="false"
+                   title="Beberapa kata harus cocok semua. Awali dengan - untuk mengecualikan.">
+          </label>
+          <div class="seg" id="modeSeg" role="group" aria-label="Tampilan daftar"></div>
         </div>
-        <aside class="detail" id="detail" aria-live="polite"></aside>
-      </div>
-    </section>
+        <div class="split" id="split">
+          <div class="list-pane" id="listPane"></div>
+          <aside class="detail" id="detail" aria-live="polite"></aside>
+        </div>
+        <button class="console-strip" id="consoleStrip" data-nav="console"></button>
+      </section>
 
-    <section class="view insights" id="vInsights" hidden></section>
+      <section class="view" data-view="console" hidden>
+        <div class="toolbar">
+          <div class="seg" id="levelSeg" role="group" aria-label="Level"></div>
+          <label class="check"><input type="checkbox" id="onlyRelated"> Hanya terkait request terpilih</label>
+          <label class="search">
+            <span class="ico-sm" data-icon="search"></span>
+            <input id="consoleQ" type="search" placeholder="Cari pesan error" autocomplete="off" spellcheck="false">
+          </label>
+        </div>
+        <div class="console-list" id="consoleList"></div>
+      </section>
 
-    <footer class="statusbar">
-      <span class="rec-state" id="recState"></span>
-      <span id="sbStats"></span>
-      <span class="keys"><kbd>/</kbd> search <kbd>↑</kbd><kbd>↓</kbd> move <kbd>Esc</kbd> close</span>
-    </footer>
+      <section class="view" data-view="insights" hidden id="vInsights"></section>
+      <section class="view" data-view="report" hidden id="vReport"></section>
+    </div>
   </div>
   <div id="toast" role="status" aria-live="polite"></div>
 
   <script src="analyzer.js"></script>
-  <script src="panel.js"></script>
+  <script src="panel-core.js"></script>
+  <script src="panel-report.js"></script>
+  <script src="panel-list.js"></script>
+  <script src="panel-pages.js"></script>
+  <script src="panel-boot.js"></script>
 </body>
 </html>
