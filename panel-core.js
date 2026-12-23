@@ -27,8 +27,7 @@
     detail: null,
     detailKey: null,
     copyBag: [],
-    report: { entryId: null, req: true, res: true, con: true, fnd: true, shot: null, shotErr: "" },
-    startedAt: Date.now(),
+    report: { entryId: null, req: true, res: true, con: true, fnd: true, shot: null, shotFor: null, shotErr: "" },
     port: null
   });
 
@@ -116,17 +115,34 @@
     return null;
   };
 
+  MP.clearSelection = () => {
+    S.selId = null;
+    S.detail = null;
+    S.detailKey = null;
+    S.report.entryId = null;
+  };
+
+  // Used by every "take me to that request" button: filters are cleared so the row is visible.
+  MP.openRequest = (id) => {
+    S.view = "network";
+    S.statusFilter = "all";
+    S.method = "all";
+    S.q = "";
+    $("#q").value = "";
+    MP.select(id, { tab: "overview" });
+  };
+
+  // Full entry (headers and bodies) for actions that cannot work from the summary.
+  MP.fullEntry = async (e) => (S.detail && S.detail.id === e.id ? S.detail : await MP.send({ type: "DETAIL", tabId: S.tabId, id: e.id }));
+
   // ---------- messaging with background ----------
 
   MP.onSnapshot = (msg) => {
     if (!msg || msg.tabId !== S.tabId) return;
     S.data = msg;
     S.analysis = A.analyze(msg.entries || [], msg.console || [], { pageUrl: msg.pageUrl });
-    if (S.selId != null && !MP.entries().some((e) => e.id === S.selId)) {
-      S.selId = null;
-      S.detail = null;
-      S.detailKey = null;
-    }
+    if (S.selId != null && !MP.entries().some((e) => e.id === S.selId)) MP.clearSelection();
+    if (S.report.shot && !MP.entries().some((e) => e.id === S.report.shotFor)) S.report.shot = null;
     MP.render();
     MP.loadDetail();
   };
@@ -153,6 +169,7 @@
 
   MP.select = (id, opts = {}) => {
     S.selId = id;
+    S.report.entryId = id; // the bug report follows whatever request you are looking at
     S.detail = null;
     S.detailKey = null;
     if (opts.tab) S.detailTab = opts.tab;
@@ -197,16 +214,16 @@
     const latencyBad = st.p95 > A.LIMITS.slow;
     const cards = [
       {
-        label: "Request", val: st.total, sub: st.pending ? `${st.pending} masih berjalan` : "Semua selesai", cls: ""
+        label: "Total request", val: st.total, sub: !st.total ? "Belum ada" : st.pending ? `${st.pending} masih loading` : "Udah kelar semua", cls: ""
       },
       {
-        label: "Gagal", val: st.failed, sub: st.failed ? `${Math.round(st.errorRate * 100)}% dari request selesai` : "Tidak ada kegagalan", cls: st.failed ? "bad" : ""
+        label: "Yang gagal", val: st.failed, sub: st.failed ? `${Math.round(st.errorRate * 100)}% dari yang kelar` : "Nggak ada, mantap", cls: st.failed ? "bad" : ""
       },
       {
-        label: "Latency p95", val: A.fmtMs(st.p95), sub: `Median ${A.fmtMs(st.p50)}`, cls: latencyBad ? "warn" : "", spark: sparkline(done, "#34466F")
+        label: "Kecepatan (p95)", val: A.fmtMs(st.p95), sub: `Biasanya ${A.fmtMs(st.p50)}`, cls: latencyBad ? "warn" : "", spark: sparkline(done, "#34466F")
       },
       {
-        label: "Error JS", val: st.jsErrors, sub: st.jsErrors ? "Dikorelasikan ke request" : "Tidak ada error", cls: st.jsErrors ? "bad" : ""
+        label: "Error di halaman", val: st.jsErrors, sub: st.jsErrors ? "Cek menu Error" : "Bersih", cls: st.jsErrors ? "bad" : ""
       }
     ];
     $("#cards").innerHTML = cards.map((c) => `
@@ -225,15 +242,15 @@
     const st = S.analysis.stats;
 
     $("#status").classList.toggle("paused", paused);
-    $("#recLabel").textContent = paused ? "Dijeda" : "Merekam";
+    $("#recLabel").textContent = paused ? "Di-pause" : "Lagi ngerekam";
     $("#reqCount").textContent = `${st.total} request`;
     $("#preserve").checked = preserve;
 
     const btn = $("#btnPause");
     btn.classList.toggle("paused", paused);
-    btn.innerHTML = `${MP.icon(paused ? "play" : "pause")}<span>${paused ? "Lanjutkan" : "Jeda"}</span>`;
+    btn.innerHTML = `${MP.icon(paused ? "play" : "pause")}<span>${paused ? "Lanjut" : "Pause"}</span>`;
     btn.setAttribute("aria-pressed", paused ? "true" : "false");
-    $("#btnClear").innerHTML = `${MP.icon("trash")}<span>Clear</span>`;
+    $("#btnClear").innerHTML = `${MP.icon("trash")}<span>Hapus</span>`;
     $("#btnPopout").innerHTML = MP.icon("popout");
 
     const c = S.analysis.counts;
@@ -253,19 +270,28 @@
     });
     $$(".view").forEach((v) => { v.hidden = v.dataset.view !== S.view; });
 
+    renderVerdict();
     renderCards();
     renderConsoleStrip();
+  }
+
+  function renderVerdict() {
+    const v = A.verdict(S.analysis);
+    const el = $("#verdict");
+    el.className = `verdict ${v.level}`;
+    el.disabled = !v.top;
+    el.innerHTML = `<span aria-hidden="true">${v.icon}</span><b>${v.title}</b><span class="v-text">${MP.esc(v.text)}</span>${v.top ? `<span class="v-go">Lihat ${MP.icon("arrow")}</span>` : ""}`;
   }
 
   function renderConsoleStrip() {
     const errs = MP.consoles().filter((c) => c.level !== "warn");
     const strip = $("#consoleStrip");
     if (!errs.length) {
-      strip.innerHTML = `<span class="ico-sm" style="color:var(--ok)">${MP.icon("ok")}</span><span class="cs-msg muted">Console bersih: tidak ada error JavaScript.</span><span class="cs-go">Buka Console ${MP.icon("arrow")}</span>`;
+      strip.innerHTML = `<span class="ico-sm" style="color:var(--ok)">${MP.icon("ok")}</span><span class="cs-msg muted">Halaman bersih, nggak ada error JavaScript.</span><span class="cs-go">Menu Error ${MP.icon("arrow")}</span>`;
       return;
     }
     const last = errs[errs.length - 1];
-    strip.innerHTML = `<span class="ico-sm" style="color:var(--err)">${MP.icon("alert")}</span><span class="cs-msg">${MP.esc(last.message.split("\n")[0])}</span><span class="cs-go">${errs.length} error · Buka Console ${MP.icon("arrow")}</span>`;
+    strip.innerHTML = `<span class="ico-sm" style="color:var(--err)">${MP.icon("alert")}</span><span class="cs-msg">${MP.esc(last.message.split("\n")[0])}</span><span class="cs-go">${errs.length} error · Cek ${MP.icon("arrow")}</span>`;
   }
 
   // ---------- rendering dispatcher ----------
@@ -308,18 +334,19 @@
     $("#btnPause").addEventListener("click", async () => {
       const paused = !!(S.data && S.data.settings && S.data.settings.paused);
       await MP.send({ type: "SETTINGS", patch: { paused: !paused } });
-      MP.toast(paused ? "Perekaman dilanjutkan" : "Perekaman dijeda");
+      MP.toast(paused ? "Oke, ngerekam lagi" : "Sip, di-pause dulu");
     });
     $("#preserve").addEventListener("change", (ev) => {
       MP.send({ type: "SETTINGS", patch: { preserve: ev.target.checked } });
     });
     $("#btnClear").addEventListener("click", async () => {
       await MP.send({ type: "CLEAR", tabId: S.tabId });
-      S.selId = null;
-      S.detail = null;
-      S.detailKey = null;
+      MP.clearSelection();
       S.consoleSel = null;
-      MP.toast("Log dibersihkan");
+      S.report.shot = null;
+      S.report.shotErr = "";
+      MP.render();
+      MP.toast("Bersih, mulai dari nol lagi");
     });
     $("#btnPopout").addEventListener("click", () => {
       api.tabs.create({ url: api.runtime.getURL(`panel.html?tab=${S.tabId}&mode=tab`) });
@@ -336,9 +363,7 @@
         ev.preventDefault();
         $("#q").focus();
       } else if (ev.key === "Escape" && !typing && S.view === "network" && S.selId != null) {
-        S.selId = null;
-        S.detail = null;
-        S.detailKey = null;
+        MP.clearSelection();
         MP.render();
       }
     });
@@ -370,13 +395,8 @@
       const go = ev.target.closest("[data-go]");
       if (go) {
         const id = Number(go.dataset.go);
-        const c = MP.consoles().find((x) => x.id === id);
-        S.consoleSel = id;
-        const p = c && A.precedingRequest(c, MP.entries());
-        if (p) { S.selId = p.id; S.detail = null; S.detailKey = null; }
-        S.view = "network";
-        MP.render();
-        MP.loadDetail();
+        S.consoleSel = Number(ev.target.closest("[data-cid]").dataset.cid);
+        MP.openRequest(id);
         return;
       }
       const row = ev.target.closest("[data-cid]");
@@ -384,6 +404,11 @@
         S.consoleSel = S.consoleSel === Number(row.dataset.cid) ? null : Number(row.dataset.cid);
         MP.renderConsole();
       }
+    });
+
+    $("#verdict").addEventListener("click", () => {
+      const top = S.analysis && S.analysis.findings[0];
+      if (top) MP.openFinding(top);
     });
 
     $("#vInsights").addEventListener("click", (ev) => MP.onInsightsClick(ev));
@@ -401,7 +426,7 @@
       MP.copy(S.copyBag[Number(cp.dataset.copy)] ?? "").then((ok) => {
         cp.classList.toggle("done", ok);
         cp.innerHTML = MP.icon(ok ? "check" : "copy");
-        MP.toast(ok ? "Disalin" : "Gagal menyalin");
+        MP.toast(ok ? "Kesalin!" : "Yah, gagal nyalin");
         setTimeout(() => { cp.classList.remove("done"); cp.innerHTML = MP.icon("copy"); }, 1200);
       });
       return;
@@ -411,10 +436,13 @@
     const a = act.dataset.act;
     const e = MP.selected();
     if (a === "reveal") { S.reveal = !S.reveal; MP.renderDetail(); }
-    else if (a === "close") { S.selId = null; S.detail = null; S.detailKey = null; MP.render(); }
-    else if (a === "copy-url" && e) MP.copy(e.url).then(() => MP.toast("URL disalin"));
+    else if (a === "close") { MP.clearSelection(); MP.render(); }
+    else if (a === "copy-url" && e) MP.copy(e.url).then((ok) => MP.toast(ok ? "URL kesalin!" : "Yah, gagal nyalin"));
     else if (a === "copy-curl" && e) {
-      MP.copy(MP.curl(S.detail || e)).then(() => MP.toast("cURL disalin"));
+      MP.fullEntry(e).then(async (d) => {
+        const ok = d && (await MP.copy(A.curl(d)));
+        MP.toast(ok ? "cURL kesalin (rahasianya disensor)" : "Yah, gagal nyalin");
+      });
     }
     else if (a === "to-report") MP.setView("report");
     else if (a === "go-console") MP.setView("console");
@@ -472,8 +500,12 @@
 
     $$("[data-icon]").forEach((el) => { el.innerHTML = MP.icon(el.dataset.icon); });
     wire();
+    // The clock counts from the first captured event, so it always matches the data on screen.
     setInterval(() => {
-      $("#timer").textContent = fmtTimer(Date.now() - S.startedAt);
+      const times = [...MP.entries().map((e) => e.startTs), ...MP.consoles().map((c) => c.ts)];
+      const paused = !!(S.data && S.data.settings && S.data.settings.paused);
+      const last = paused ? Math.max(...MP.entries().map((e) => e.endTs ?? e.startTs), ...MP.consoles().map((c) => c.ts)) : Date.now();
+      $("#timer").textContent = fmtTimer(times.length ? Math.max(0, last - Math.min(...times)) : 0);
     }, 1000);
 
     connect();
@@ -500,18 +532,6 @@
     if (A.isCancelled(e)) return "batal";
     if (e.state === "error" || e.status == null) return e.state === "unknown" ? "?" : "ERR";
     return String(e.status);
-  };
-
-  MP.curl = (e) => {
-    const q = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
-    const parts = [`curl -X ${e.method} ${q(e.url)}`];
-    for (const h of e.reqHeaders || []) {
-      const n = h.name.toLowerCase();
-      const v = /^(authorization|cookie|proxy-authorization|x-api-key)$/.test(n) ? "<REDACTED>" : h.value;
-      parts.push(`  -H ${q(`${h.name}: ${v}`)}`);
-    }
-    if (e.reqBody) parts.push(`  --data-binary ${q(e.reqBody)}`);
-    return parts.join(" \\\n");
   };
 
   root.MP = MP;

@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Meowpector",
-  "version": "2.1.0",
-  "description": "Inspect XHR/Fetch requests, find slow or failing APIs, and share reproducible bug reports.",
+  "version": "2.2.0",
+  "description": "Cek API web kamu oke atau nggak, temuin yang error atau lemot, terus bikin laporan bug.",
   "permissions": ["webRequest", "storage"],
   "host_permissions": ["<all_urls>"],
   "background": {

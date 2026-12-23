@@ -205,7 +205,8 @@ function flush() {
 function paintBadge(tabId) {
   const st = tabs.get(tabId);
   const entries = st ? st.entries : [];
-  const failed = entries.some((e) => (e.state === "error" && !/abort/i.test(e.error || "")) || e.status >= 500);
+  // Same rule as the panel, so the toolbar badge and the panel never disagree.
+  const failed = entries.some((e) => (e.state === "error" && !/abort|cancel/i.test(e.error || "")) || e.status >= 400);
   const text = entries.length ? (entries.length > 999 ? "999+" : String(entries.length)) : "";
   quiet(api.action.setBadgeText({ tabId, text }));
   quiet(api.action.setBadgeBackgroundColor({ tabId, color: failed ? "#C4544A" : "#34466F" }));
@@ -543,8 +544,8 @@ async function handle(msg, sender) {
     case "SCREENSHOT": {
       // captureVisibleTab captures whatever tab is active in the window, so check first.
       const tab = await api.tabs.get(msg.tabId).catch(() => null);
-      if (!tab) return { error: "Tab tidak ditemukan." };
-      if (!tab.active) return { error: "Aktifkan tab halaman yang dites, lalu coba lagi." };
+      if (!tab) return { error: "Tab-nya nggak ketemu." };
+      if (!tab.active) return { error: "Buka dulu tab web yang lagi dites, terus coba lagi." };
       try {
         const dataUrl = await api.tabs.captureVisibleTab(tab.windowId, { format: "png" });
         return { dataUrl };

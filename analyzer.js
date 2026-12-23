@@ -25,10 +25,10 @@
   };
 
   const RANK = { critical: 3, warning: 2, info: 1 };
-  const CONF = { sure: "Pasti", likely: "Kemungkinan", check: "Perlu dicek" };
+  const CONF = { sure: "Udah pasti", likely: "Kayaknya iya", check: "Belum pasti" };
   const CATEGORY = {
-    server: "Server", auth: "Autentikasi", request: "Request", network: "Jaringan",
-    performance: "Performa", payload: "Payload", security: "Keamanan", frontend: "Frontend", pattern: "Pola"
+    server: "Server", auth: "Login", request: "Request", network: "Jaringan",
+    performance: "Kecepatan", payload: "Ukuran data", security: "Keamanan", frontend: "Tampilan web", pattern: "Pola"
   };
 
   const SENSITIVE_PARAM = /^(access_?token|id_?token|refresh_?token|auth_?token|token|api_?key|apikey|client_?secret|secret|password|passwd|pwd|session_?id|sessionid)$/i;
@@ -109,13 +109,6 @@
     return best;
   }
 
-  // Console events that happened while a request was in flight or shortly after it finished.
-  function relatedConsole(entry, consoleList) {
-    const from = entry.startTs - 200;
-    const to = (entry.endTs ?? entry.startTs) + LIMITS.consoleWindow;
-    return consoleList.filter((c) => c.pageId === entry.pageId && c.ts >= from && c.ts <= to);
-  }
-
   // The request that most recently finished before a console event, within the window.
   function precedingRequest(c, list) {
     let best = null;
@@ -124,6 +117,99 @@
       if (e.endTs <= c.ts && c.ts - e.endTs <= LIMITS.consoleWindow && (!best || e.endTs > best.endTs)) best = e;
     }
     return best;
+  }
+
+  // Errors that belong to a request: the ones that fired right after it finished.
+  // Detail, Timeline, Error menu and the bug report all use this, so they always agree.
+  function consoleFor(entry, consoleList, entries) {
+    return consoleList.filter((c) => precedingRequest(c, entries)?.id === entry.id);
+  }
+
+  // ---------- secrets: one set of rules for the screen, cURL and the report ----------
+
+  const SENSITIVE_HEADER = /^(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|x-csrf-token|x-xsrf-token)$/i;
+  const isSensitiveKey = (k) => SENSITIVE_PARAM.test(k) || SENSITIVE_PARAM.test((/\[([^\]]*)\]$/.exec(k) || [])[1] || "");
+
+  function redactDeep(v, mask) {
+    if (Array.isArray(v)) return v.map((x) => redactDeep(x, mask));
+    if (v && typeof v === "object") {
+      const out = {};
+      for (const [k, x] of Object.entries(v)) out[k] = isSensitiveKey(k) ? mask : redactDeep(x, mask);
+      return out;
+    }
+    return v;
+  }
+
+  const redactUrl = (url) => String(url ?? "").replace(/([?&#])([^=&#?]+)=([^&#]*)/g, (all, sep, k, v) => {
+    let name = k;
+    try { name = decodeURIComponent(k); } catch (_) { /* keep raw */ }
+    return isSensitiveKey(name) ? `${sep}${k}=REDACTED` : all;
+  });
+
+  // Handles JSON, form-urlencoded and multipart bodies.
+  function redactBody(text, mask = "[REDACTED]") {
+    if (text == null) return "";
+    const s = String(text);
+    try { return JSON.stringify(redactDeep(JSON.parse(s), mask), null, 2); } catch (_) { /* not JSON */ }
+    if (/^[^\s=&<{]+=\S*$/.test(s)) {
+      return s.split("&").map((pair) => {
+        const k = pair.split("=")[0];
+        let name = k;
+        try { name = decodeURIComponent(k.replace(/\+/g, " ")); } catch (_) { /* keep raw */ }
+        return isSensitiveKey(name) ? `${k}=${mask}` : pair;
+      }).join("&");
+    }
+    return s.replace(/(name="([^"]*)"[^\r\n]*\r?\n(?:[^\r\n]+\r?\n)*\r?\n)([^\r\n]*)/g,
+      (all, head, k) => (isSensitiveKey(k) ? head + mask : all));
+  }
+
+  // Browser-managed headers add noise and do not change the server's answer.
+  const NOISE_HEADER = /^(:|sec-|user-agent$|accept-encoding$|accept-language$|host$|content-length$|connection$)/i;
+
+  function curl(e) {
+    const q = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
+    const parts = [`curl -X ${e.method} ${q(redactUrl(e.url))}`];
+    for (const h of e.reqHeaders || []) {
+      if (NOISE_HEADER.test(h.name)) continue;
+      const v = SENSITIVE_HEADER.test(h.name) ? "<REDACTED>" : redactUrl(h.value);
+      parts.push(`  -H ${q(`${h.name}: ${v}`)}`);
+    }
+    if (e.reqBody) parts.push(`  --data-binary ${q(redactBody(e.reqBody))}`);
+    return parts.join(" \\\n");
+  }
+
+  // ---------- verdict: "is this OK or not?" ----------
+
+  function verdict(analysis) {
+    const { stats, counts, findings } = analysis;
+    const top = findings[0] || null;
+    const bits = [
+      stats.failed && `${stats.failed} request gagal`,
+      stats.jsErrors && `${stats.jsErrors} error di halaman`
+    ].filter(Boolean).join(" dan ");
+    if (!stats.total && !stats.jsErrors) {
+      return { level: "empty", icon: "👀", title: "Belum ada yang dicek", text: "Buka atau reload halaman yang mau dites dulu, ya.", top };
+    }
+    if (stats.failed || stats.jsErrors || counts.critical) {
+      return { level: "bad", icon: "❌", title: "Nggak oke nih", text: `${bits ? `Ada ${bits}. ` : ""}${top ? `Cek ini dulu: ${top.title}` : ""}`.trim(), top };
+    }
+    if (counts.warning) {
+      return { level: "warn", icon: "⚠️", title: "Jalan sih, tapi cek dulu", text: `Ada ${counts.warning} hal yang janggal. Mulai dari: ${top.title}`, top };
+    }
+    if (stats.pending) {
+      return { level: "wait", icon: "⏳", title: "Bentar, masih loading", text: `${stats.pending} request belum dibales server.`, top };
+    }
+    return { level: "ok", icon: "✅", title: "Oke, aman!", text: `${stats.total} request dicek, nggak ada yang rusak.${counts.info ? ` Ada ${counts.info} saran kecil di Ringkasan.` : ""}`, top };
+  }
+
+  function verdictFor(e, findings, errors = []) {
+    const v = (level, icon, title) => ({ level, icon, title });
+    if (e.state === "pending") return v("wait", "⏳", "Masih nunggu balasan");
+    if (e.state === "unknown") return v("wait", "❔", "Hasilnya nggak kerekam, coba ulang ya");
+    if (isCancelled(e)) return v("warn", "⚠️", "Dibatalin sebelum selesai");
+    if (isFailed(e) || findings.some((f) => f.severity === "critical") || errors.some((c) => c.level !== "warn")) return v("bad", "❌", "Nggak oke");
+    if (findings.some((f) => f.severity === "warning")) return v("warn", "⚠️", "Jalan, tapi cek dulu");
+    return v("ok", "✅", "Oke, aman");
   }
 
   // ---------- analysis ----------
@@ -137,7 +223,7 @@
 
     function add(f) {
       const ids = unique(f.entries.map((e) => e.id));
-      if (!ids.length) return;
+      if (!ids.length && !(f.consoleIds || []).length) return;
       const rec = {
         key: f.key,
         severity: f.severity,
@@ -152,7 +238,7 @@
         action: f.action || "",
         entryIds: ids,
         consoleIds: f.consoleIds || [],
-        count: ids.length
+        count: ids.length || f.consoleIds.length
       };
       findings.push(rec);
       for (const id of ids) {
@@ -195,14 +281,14 @@
         const nulls = ((s.digest && s.digest.reqNullKeys) || []).filter((k) => msg.toLowerCase().includes(k.toLowerCase()));
         const trace = s.digest && s.digest.traceId;
         const cause = nulls.length
-          ? `Pesan server menyebut "${nulls[0]}", dan request mengirim ${nulls.map((k) => `"${k}": null`).join(", ")}. Kemungkinan field itu wajib diisi di database. Kirim nilai yang sesuai, atau ubah validasi di backend.`
+          ? `Server ngeluh soal "${nulls[0]}", padahal yang dikirim ${nulls.map((k) => `"${k}": null`).join(", ")} (kosong). Kayaknya field itu wajib diisi. Isi nilainya, atau minta backend ubah aturannya.`
           : msg
-            ? "Penyebab ada di server. Cocokkan pesan dan trace ID di atas dengan log backend pada waktu yang sama."
-            : "Server tidak menjelaskan penyebabnya. Cek log backend pada waktu yang sama.";
+            ? "Masalahnya di server. Cocokin pesan di atas sama log backend di jam yang sama."
+            : "Server-nya error tapi nggak bilang kenapa. Cek log backend di jam yang sama.";
         add({
           key: `server|${g.key}`, severity: "critical", category: CATEGORY.server,
-          title: "Server error (5xx)", label, host,
-          summary: `${s5.length} dari ${all.length} request ke ${label} gagal dengan status ${unique(s5.map((e) => e.status)).join(", ")}.`,
+          title: "Server lagi error (5xx)", label, host,
+          summary: `${s5.length} dari ${all.length} request ke ${label} gagal, server balas ${unique(s5.map((e) => e.status)).join(", ")}.`,
           evidence: [
             ...s5.slice(0, 3).map(row),
             msg && `Pesan server: "${msg}"`,
@@ -211,7 +297,7 @@
           ],
           cause,
           confidence: nulls.length ? CONF.likely : msg ? CONF.likely : CONF.check,
-          action: "Buka log backend pada waktu request di atas dan cocokkan dengan Trace ID.",
+          action: "Kasih jam kejadian (dan Trace ID kalau ada) ke dev backend.",
           entries: s5
         });
       }
@@ -225,26 +311,26 @@
         let cause;
         let confidence;
         if (!s.auth && !s.cookie) {
-          cause = "Request dikirim tanpa Authorization maupun Cookie. Token kemungkinan belum tersedia saat request dijalankan. Cek urutan login dan inisialisasi app.";
+          cause = "Request-nya pergi tanpa \"tiket masuk\" (nggak ada Authorization atau Cookie). Mungkin belum login, atau token belum siap pas request jalan.";
           confidence = CONF.sure;
         } else if (expired) {
-          cause = "Token dikirim, tetapi server menyebutnya sudah kedaluwarsa. Periksa alur refresh token dan apakah request diulang setelah refresh.";
+          cause = "Token-nya udah expired (basi). Cek refresh token-nya jalan atau nggak, dan request-nya diulang atau nggak.";
           confidence = CONF.sure;
         } else {
-          cause = "Kredensial dikirim, tetapi ditolak. Periksa role atau permission user untuk endpoint ini.";
+          cause = "Udah bawa tiket, tapi ditolak. Mungkin akun ini emang nggak punya akses ke sini. Cek role atau permission-nya.";
           confidence = CONF.likely;
         }
         add({
           key: `auth|${g.key}`, severity: "warning", category: CATEGORY.auth,
-          title: "Autentikasi gagal", label, host,
-          summary: `${s401.length} request ke ${label} ditolak dengan status ${unique(s401.map((e) => e.status)).join(", ")}.`,
+          title: "Ditolak: urusan login/akses", label, host,
+          summary: `${s401.length} request ke ${label} ditolak server (${unique(s401.map((e) => e.status)).join(", ")}).`,
           evidence: [
             ...s401.slice(0, 3).map(row),
             `Authorization: ${s.auth ? "ada" : "tidak ada"} · Cookie: ${s.cookie ? "ada" : "tidak ada"}`,
             msg && `Pesan server: "${msg}"`
           ],
           cause, confidence,
-          action: "Cek header Authorization di tab Headers, lalu cek masa berlaku token.",
+          action: "Coba login ulang. Masih ditolak? Cek tab Header di detail request.",
           entries: s401
         });
       }
@@ -254,20 +340,20 @@
       if (s404.length) {
         const ids = unique(s404.flatMap((e) => parseUrl(e.url).path.split("/").filter(isId)));
         const cause = ok > 0
-          ? `Endpoin yang sama berhasil untuk ${ok} request lain, jadi route sudah benar. ID yang diminta tidak ada, mungkin sudah dihapus atau berasal dari environment lain.`
-          : "Semua request ke endpoin ini gagal 404. Periksa base URL, versi API, dan route di backend.";
+          ? `Alamatnya bener (${ok} request lain berhasil), tapi data yang diminta nggak ada. Mungkin udah dihapus, atau ID-nya dari environment lain.`
+          : "Semua request ke alamat ini 404. Cek lagi URL-nya, versi API, sama route di backend.";
         add({
           key: `notfound|${g.key}`, severity: "warning", category: CATEGORY.request,
-          title: "Resource tidak ditemukan (404)", label, host,
-          summary: `${s404.length} dari ${all.length} request ke ${label} mengembalikan 404.`,
+          title: "Datanya nggak ketemu (404)", label, host,
+          summary: `${s404.length} dari ${all.length} request ke ${label} dibales "nggak ada" (404).`,
           evidence: [
             ...s404.slice(0, 3).map(row),
-            ids.length && `ID yang tidak ditemukan: ${ids.slice(0, 3).join(", ")}`,
-            `Request ke endpoin ini yang berhasil: ${ok}`
+            ids.length && `ID yang nggak ketemu: ${ids.slice(0, 3).join(", ")}`,
+            `Request ke alamat ini yang berhasil: ${ok}`
           ],
           cause,
           confidence: ok > 0 ? CONF.likely : CONF.sure,
-          action: "Cocokkan ID di URL dengan data yang tampil di halaman.",
+          action: "Samain ID di URL sama data yang muncul di layar.",
           entries: s404
         });
       }
@@ -280,23 +366,23 @@
         const nulls = fields.filter((f) => reqNulls.includes(f));
         const msg = (s422[0].digest && s422[0].digest.errMsg) || "";
         const cause = nulls.length
-          ? `Field ${nulls.join(", ")} dikirim sebagai null dan ditolak. Kirim string kosong atau hapus field itu, sesuai aturan validasi.`
+          ? `Field ${nulls.join(", ")} dikirim kosong (null), jadi ditolak. Isi nilainya, atau jangan dikirim kalau emang boleh.`
           : fields.length
-            ? `Server menolak nilai field ${fields.join(", ")}. Bandingkan nilainya dengan request body di tab Payload dan dengan aturan validasi.`
-            : "Server menolak payload tanpa menyebut field. Cocokkan request dengan dokumentasi API.";
+            ? `Server nggak terima isi field ${fields.join(", ")}. Cek nilainya di tab Dikirim.`
+            : "Server nolak datanya tapi nggak bilang field mana. Cocokin sama dokumentasi API.";
         add({
           key: `validation|${g.key}`, severity: "warning", category: CATEGORY.request,
-          title: "Payload ditolak (400/422)", label, host,
-          summary: `${s422.length} dari ${all.length} request ke ${label} ditolak server.`,
+          title: "Data yang dikirim ditolak (400/422)", label, host,
+          summary: `${s422.length} dari ${all.length} request ke ${label} ditolak karena isinya.`,
           evidence: [
             ...s422.slice(0, 3).map(row),
             fields.length && `Field yang ditolak: ${fields.join(", ")}`,
-            nulls.length && `Dikirim null: ${nulls.join(", ")}`,
+            nulls.length && `Dikirim kosong (null): ${nulls.join(", ")}`,
             msg && `Pesan server: "${msg}"`
           ],
           cause,
           confidence: nulls.length || fields.length ? CONF.sure : CONF.check,
-          action: "Bandingkan body request dengan skema validasi di backend.",
+          action: "Bandingin data yang dikirim sama aturan validasi di backend.",
           entries: s422
         });
       }
@@ -308,16 +394,16 @@
         const retry = s429.find((e) => e.retryAfter);
         add({
           key: `ratelimit|${g.key}`, severity: "warning", category: CATEGORY.request,
-          title: "Rate limit (429)", label, host,
-          summary: `${s429.length} request ke ${label} kena rate limit.`,
+          title: "Kebanyakan request (429)", label, host,
+          summary: `${s429.length} request ke ${label} disuruh sabar sama server.`,
           evidence: [
             ...s429.slice(0, 3).map(row),
             `Puncak: ${burst} request dalam ${LIMITS.rateWindow / 1000} detik`,
             retry && `Retry-After: ${retry.retryAfter}`
           ],
-          cause: `Request ke endpoin ini terjadi ${burst} kali dalam ${LIMITS.rateWindow / 1000} detik, melebihi batas server. Tambahkan debounce, kurangi polling, atau patuhi Retry-After.`,
+          cause: `Alamat ini dipanggil ${burst} kali dalam ${LIMITS.rateWindow / 1000} detik, kebanyakan buat server. Kasih jeda (debounce) atau jangan keseringan ngecek.`,
           confidence: CONF.sure,
-          action: "Tunda request ulang sesuai Retry-After.",
+          action: "Tunggu dulu sesuai Retry-After sebelum coba lagi.",
           entries: s429
         });
       }
@@ -329,28 +415,28 @@
         const crossOrigin = !!page.origin && parseUrl(net[0].url).origin !== page.origin;
         let cause;
         let confidence = CONF.sure;
-        if (/CONNECTION_REFUSED/.test(err)) cause = "Server menolak koneksi. Kemungkinan service mati atau port salah.";
-        else if (/NAME_NOT_RESOLVED/.test(err)) cause = "Nama host tidak bisa di-resolve (DNS). Cek nama domain dan konfigurasi DNS.";
-        else if (/CERT|SSL/.test(err)) cause = "Sertifikat TLS bermasalah: kedaluwarsa atau tidak cocok dengan domain.";
-        else if (/INTERNET_DISCONNECTED|NETWORK_CHANGED/.test(err)) cause = "Perangkat sedang offline atau jaringan berpindah saat request berjalan.";
+        if (/CONNECTION_REFUSED/.test(err)) cause = "Server-nya nggak mau diajak ngobrol. Mungkin lagi mati, atau port-nya salah.";
+        else if (/NAME_NOT_RESOLVED/.test(err)) cause = "Nama domainnya nggak ketemu (DNS). Cek ejaan domain-nya.";
+        else if (/CERT|SSL/.test(err)) cause = "Sertifikat HTTPS-nya bermasalah: expired atau nggak cocok sama domain.";
+        else if (/INTERNET_DISCONNECTED|NETWORK_CHANGED/.test(err)) cause = "Internetnya putus atau ganti jaringan pas request jalan.";
         else if (/ERR_FAILED/.test(err) && crossOrigin) {
-          cause = "Kemungkinan diblokir CORS. Chrome menyembunyikan detail CORS dari ekstensi, jadi cek header Access-Control-Allow-Origin di server.";
+          cause = "Kayaknya keblokir CORS (server belum ngizinin web ini). Chrome nggak ngasih detailnya, jadi minta backend cek Access-Control-Allow-Origin.";
           confidence = CONF.likely;
         } else {
-          cause = "Request tidak mendapat response. Cek log server dan tab Console.";
+          cause = "Request-nya nggak dibales sama sekali. Cek log server sama menu Error.";
           confidence = CONF.check;
         }
         add({
           key: `network|${g.key}`, severity: "critical", category: CATEGORY.network,
-          title: "Request tanpa response", label, host,
-          summary: `${net.length} dari ${all.length} request ke ${label} gagal sebelum ada response.`,
+          title: "Nggak ada balasan sama sekali", label, host,
+          summary: `${net.length} dari ${all.length} request ke ${label} gagal sebelum dibales server.`,
           evidence: [
-            `Error browser: ${unique(net.map((e) => e.error)).join(", ")}`,
-            crossOrigin ? `Lintas origin: halaman ${page.origin}, request ${parseUrl(net[0].url).origin}` : "Request same-origin",
+            `Kata browser: ${unique(net.map((e) => e.error)).join(", ")}`,
+            crossOrigin ? `Beda alamat: halaman ${page.origin}, request ke ${parseUrl(net[0].url).origin}` : "Alamatnya sama dengan halaman",
             ...net.slice(0, 2).map(row)
           ],
           cause, confidence,
-          action: "Cek URL, jalankan ulang request dengan cURL dari tab Overview.",
+          action: "Cek URL-nya, terus coba ulang pakai tombol cURL di detail request.",
           entries: net
         });
       }
@@ -366,30 +452,30 @@
         let cause;
         let confidence;
         if (ttfb != null && ttfb >= 0.6 * total) {
-          cause = "Sebagian besar waktu habis menunggu server, bukan transfer data. Masalahnya kemungkinan di backend: query lambat, N+1 di ORM, atau panggilan ke service lain. Profil endpoin ini di server.";
+          cause = "Lamanya di server yang lagi \"mikir\", bukan di kirim datanya. Kemungkinan query database lambat atau nungguin service lain.";
           confidence = CONF.likely;
         } else if (dl != null && dl >= 0.4 * total && size > LIMITS.sizeWarn) {
-          cause = `Sebagian besar waktu dipakai mengunduh ${fmtBytes(size)}. Kurangi field yang dikirim, tambahkan pagination, atau aktifkan kompresi.`;
+          cause = `Lamanya gara-gara download data ${fmtBytes(size)}. Kirim seperlunya aja, pakai pagination, atau nyalain kompresi.`;
           confidence = CONF.sure;
         } else if (ttfb != null) {
-          cause = "Server membalas cepat, tetapi total waktu tetap lama. Penyebabnya kemungkinan di jaringan atau browser (koneksi baru, TLS, redirect).";
+          cause = "Server-nya cepet, tapi totalnya tetep lama. Mungkin di jaringan atau redirect-nya.";
           confidence = CONF.check;
         } else {
-          cause = "Rincian waktu tidak tersedia untuk request ini. Ulangi dengan tab Network di DevTools.";
+          cause = "Rincian waktunya nggak kerekam. Coba ulang sambil buka tab Network di DevTools.";
           confidence = CONF.check;
         }
         add({
           key: `slow|${g.key}`, severity: p95 > LIMITS.critical ? "critical" : "warning", category: CATEGORY.performance,
-          title: "Response lambat", label, host,
-          summary: `p95 ${label} ${fmtMs(p95)} dari ${durations.length} request sukses, ${slow.length} di atas 1 detik.`,
+          title: "Lemot", label, host,
+          summary: `${slow.length} dari ${durations.length} request ke ${label} makan waktu lebih dari 1 detik.`,
           evidence: [
             `Paling lama #${worst.n}: total ${fmtMs(total)}`,
-            ttfb != null && `Tunggu server: ${fmtMs(ttfb)} (${pct(ttfb, total)}% dari total)`,
-            dl != null && `Unduh body: ${fmtMs(dl)} untuk ${fmtBytes(size)}`,
-            p50 != null && `Median p50: ${fmtMs(p50)}`
+            ttfb != null && `Nunggu server: ${fmtMs(ttfb)} (${pct(ttfb, total)}% dari total)`,
+            dl != null && `Download data: ${fmtMs(dl)} untuk ${fmtBytes(size)}`,
+            p50 != null && `Biasanya (nilai tengah): ${fmtMs(p50)}`
           ],
           cause, confidence,
-          action: "Buka tab Timeline di detail request untuk melihat rincian fase.",
+          action: "Buka tab Waktu di detail request buat lihat lamanya di bagian mana.",
           entries: slow
         });
       }
@@ -409,19 +495,19 @@
         const min = Math.min(...gaps);
         const max = Math.max(...gaps);
         const cause = min < LIMITS.dupTick
-          ? `Request terkirim dua kali dalam ${min} ms. Hampir pasti dua handler memanggil API yang sama, atau tombol terklik ganda. Cek event listener dan submit handler.`
-          : `Request diulang setelah ${min}–${max} ms. Kemungkinan efek render ulang atau dependency useEffect yang berubah. Cek apakah data bisa diambil dari cache (React Query, SWR).`;
+          ? `Kekirim dobel cuma beda ${min} ms. Biasanya tombol kepencet dua kali, atau ada dua kode yang manggil API yang sama.`
+          : `Diulang lagi setelah ${min}–${max} ms. Mungkin komponennya render ulang (cek useEffect), atau datanya bisa disimpan di cache.`;
         add({
           key: `duplicate|${g.key}`, severity: "warning", category: CATEGORY.request,
-          title: "Request duplikat", label, host,
-          summary: `${pairs.length} pasang request identik ke ${label} dalam ${LIMITS.dupWindow / 1000} detik.`,
+          title: "Kekirim dobel", label, host,
+          summary: `${pairs.length} pasang request kembar ke ${label} dalam ${LIMITS.dupWindow / 1000} detik.`,
           evidence: [
             ...pairs.slice(0, 3).map(([a, b, gap]) => `#${a.n} → #${b.n}: jarak ${gap} ms`),
-            `Request body sama: ${pairs.some((p) => p[0].bodyKey) ? "ya" : "tidak ada body (GET)"}`
+            `Isi yang dikirim sama: ${pairs.some((p) => p[0].bodyKey) ? "iya" : "emang nggak ngirim data"}`
           ],
           cause,
           confidence: CONF.likely,
-          action: "Cek pemanggil request di tab Overview, lalu pastikan hanya satu yang berjalan.",
+          action: "Pastiin satu aksi cuma ngirim satu request.",
           entries: pairs.flatMap((p) => [p[0], p[1]])
         });
       }
@@ -441,15 +527,15 @@
           const span = best[best.length - 1].startTs - best[0].startTs;
           add({
             key: `nplusone|${g.key}`, severity: "warning", category: CATEGORY.pattern,
-            title: "Pola N+1", label, host,
-            summary: `${unique(best.map((e) => e.url)).length} ID berbeda dipanggil satu per satu dalam ${Math.round(span)} ms.`,
+            title: "Dipanggil satu-satu (N+1)", label, host,
+            summary: `${unique(best.map((e) => e.url)).length} data diambil satu-satu dalam ${Math.round(span)} ms.`,
             evidence: [
               `ID: ${ids.slice(0, 6).join(", ")}${ids.length > 6 ? ` (+${ids.length - 6})` : ""}`,
               `${best.length} request dalam ${Math.round(span)} ms, semuanya ${g.method}`
             ],
-            cause: "Pola ini cocok dengan pemanggilan per item di dalam loop. Konfirmasi di kode. Jika benar, ganti dengan endpoin batch (misalnya ?ids=...).",
+            cause: "Kayaknya ada loop yang manggil API per item. Lebih enak diambil sekaligus, misalnya ?ids=1,2,3.",
             confidence: CONF.likely,
-            action: "Cari loop yang memanggil endpoin ini, lalu ganti dengan satu request batch.",
+            action: "Minta dev cek loop-nya, ganti jadi satu request aja.",
             entries: best
           });
         }
@@ -464,17 +550,17 @@
           : null;
         add({
           key: `size|${g.key}`, severity: worst.size > LIMITS.sizeCritical ? "critical" : "warning", category: CATEGORY.payload,
-          title: "Response besar", label, host,
-          summary: `${big.length} response ke ${label} lebih dari ${fmtBytes(LIMITS.sizeWarn)}. Terbesar ${fmtBytes(worst.size)}.`,
+          title: "Balasannya kegedean", label, host,
+          summary: `${big.length} balasan dari ${label} lebih dari ${fmtBytes(LIMITS.sizeWarn)}. Paling gede ${fmtBytes(worst.size)}.`,
           evidence: [
             `#${worst.n}: ${fmtBytes(worst.size)} dalam ${fmtMs(worst.durationMs)}`,
-            arr && `Array terpanjang: ${arr.path} berisi ${arr.len} item`
+            arr && `Daftar terpanjang: ${arr.path} isinya ${arr.len} item`
           ],
           cause: arr && arr.len >= 100
-            ? `Response memuat ${arr.len} item sekaligus. Kemungkinan tidak ada pagination.`
-            : "Response berisi data yang tidak dipakai di layar. Kurangi field atau aktifkan kompresi.",
+            ? `${arr.len} item dikirim sekaligus. Kayaknya belum ada pagination.`
+            : "Mungkin ada data yang dikirim padahal nggak dipakai. Cek lagi field-nya.",
           confidence: arr && arr.len >= 100 ? CONF.likely : CONF.check,
-          action: "Tambahkan pagination atau pilih field yang diperlukan.",
+          action: "Bagi per halaman (pagination) atau kirim yang perlu aja.",
           entries: big
         });
       }
@@ -484,12 +570,12 @@
       if (raw.length) {
         add({
           key: `compress|${g.key}`, severity: "info", category: CATEGORY.payload,
-          title: "Tidak dikompresi", label, host,
-          summary: `${raw.length} response teks ke ${label} dikirim tanpa kompresi.`,
+          title: "Belum dikompres", label, host,
+          summary: `${raw.length} balasan dari ${label} dikirim mentah, belum dikecilin.`,
           evidence: raw.slice(0, 3).map((e) => `#${e.n}: ${fmtBytes(e.size)} · ${e.mime}`),
-          cause: "Header Content-Encoding tidak ada, jadi server mengirim teks mentah.",
+          cause: "Nggak ada header Content-Encoding, jadi datanya dikirim ukuran penuh.",
           confidence: CONF.sure,
-          action: "Aktifkan gzip atau brotli di server atau CDN.",
+          action: "Nyalain gzip atau brotli di server/CDN.",
           entries: raw
         });
       }
@@ -500,12 +586,12 @@
         const names = unique(leaks.flatMap((e) => parseUrl(e.url).params.filter((k) => SENSITIVE_PARAM.test(k))));
         add({
           key: `sensitive|${g.key}`, severity: "warning", category: CATEGORY.security,
-          title: "Data sensitif di URL", label, host,
-          summary: `Parameter ${names.join(", ")} dikirim lewat query string.`,
-          evidence: [`${leaks.length} request membawa parameter tersebut`],
-          cause: "Nilai di URL tercatat di log server, riwayat browser, dan header Referer.",
+          title: "Data rahasia nongol di URL", label, host,
+          summary: `${names.join(", ")} dikirim lewat URL, keliatan jelas.`,
+          evidence: [`${leaks.length} request bawa parameter itu`],
+          cause: "Apa pun di URL bisa kesimpen di log server dan riwayat browser.",
           confidence: CONF.sure,
-          action: "Pindahkan ke header Authorization atau ke body request.",
+          action: "Pindahin ke header Authorization atau body request.",
           entries: leaks
         });
       }
@@ -514,12 +600,12 @@
       if (insecure.length) {
         add({
           key: `insecure|${g.key}`, severity: "warning", category: CATEGORY.security,
-          title: "Koneksi tanpa HTTPS", label, host,
-          summary: `${insecure.length} request ke ${label} memakai HTTP.`,
+          title: "Belum pakai HTTPS", label, host,
+          summary: `${insecure.length} request ke ${label} masih pakai HTTP.`,
           evidence: [parseUrl(insecure[0].url).origin],
-          cause: "Data dikirim tanpa enkripsi.",
+          cause: "Datanya lewat tanpa dikunci, bisa diintip orang.",
           confidence: CONF.sure,
-          action: "Pakai HTTPS untuk semua endpoin di luar localhost.",
+          action: "Pakai HTTPS buat semua selain localhost.",
           entries: insecure
         });
       }
@@ -527,12 +613,12 @@
       if (all.length >= LIMITS.chatty && !pairs.length && !s429.length) {
         add({
           key: `chatty|${g.key}`, severity: "info", category: CATEGORY.pattern,
-          title: "Sering dipanggil", label, host,
-          summary: `${label} dipanggil ${all.length} kali di halaman ini.`,
-          evidence: [`${all.length} request, median ${fmtMs(p50)}`],
-          cause: "Data yang sama mungkin bisa disimpan di cache atau diambil sekali.",
+          title: "Sering banget dipanggil", label, host,
+          summary: `${label} dipanggil ${all.length} kali.`,
+          evidence: [`${all.length} request, biasanya ${fmtMs(p50)}`],
+          cause: "Mungkin datanya bisa diambil sekali aja terus disimpen.",
           confidence: CONF.check,
-          action: "Cek apakah pemanggilan berulang memang diperlukan.",
+          action: "Cek emang perlu dipanggil berulang atau nggak.",
           entries: all
         });
       }
@@ -549,45 +635,45 @@
     }
 
     for (const [key, events] of byMessage) {
-      const c = events[0];
+      // Explain the group with an occurrence that has a request before it, and link every such request.
+      const c = events.find((x) => precedingRequest(x, list)) || events[0];
       const e = precedingRequest(c, list);
+      const linked = unique(events.map((x) => precedingRequest(x, list)).filter(Boolean));
       const gap = e ? Math.round(c.ts - e.endTs) : null;
       const dg = (e && e.digest) || {};
       const prop = (READING.exec(c.message) || [])[1] || null;
       const severity = c.level === "error" ? "warning" : "critical";
       const evidence = [
-        `${events.length}× · pertama ${clock(c.ts)}${c.source ? ` · ${c.source}${c.line ? `:${c.line}` : ""}` : ""}`
+        `${events.length}× · pertama jam ${clock(events[0].ts)}${c.source ? ` · ${c.source}${c.line ? `:${c.line}` : ""}` : ""}`
       ];
-      let cause = "Tidak ada request API dalam 3 detik sebelumnya. Cek stack trace untuk sumbernya.";
+      let cause = "Nggak ada request API dalam 3 detik sebelumnya, jadi kayaknya murni dari kode web-nya.";
       let confidence = CONF.check;
-      let entries = [];
 
       if (e) {
-        entries = [e];
-        evidence.push(`Terjadi ${gap} ms setelah ${e.method} ${parseUrl(e.url).path} → ${e.status ?? "gagal"} (#${e.n})`);
+        evidence.push(`Muncul ${gap} ms setelah ${e.method} ${parseUrl(e.url).path} → ${e.status || "gagal"} (#${e.n})`);
         if (!e.digest || !dg.isJson) {
-          evidence.push("Body response tidak tercatat, jadi isinya belum bisa dicek");
+          evidence.push("Isi balasannya nggak kerekam, jadi belum bisa dicek");
           cause = e.status >= 500
-            ? `Response ${e.status} tidak ditangani di UI, lalu data kosong dibaca. Tambahkan penanganan error untuk status ini.`
-            : "Error terjadi setelah request selesai. Cek kode yang memakai hasil request ini.";
+            ? `Server balas ${e.status}, tapi web-nya nggak siap. Data kosong tetep dibaca. Perlu ditambahin penanganan error.`
+            : "Error muncul habis request ini selesai. Cek kode yang pakai hasilnya.";
           confidence = CONF.likely;
         } else if (prop && ARRAY_METHODS.has(prop)) {
           const arrays = dg.arrays || [];
           evidence.push(arrays.length
-            ? `Array di response: ${arrays.map((a) => `${a.path} (${a.len} item)`).join(", ")}`
-            : "Tidak ada array di response");
+            ? `Daftar di balasan: ${arrays.map((a) => `${a.path} (${a.len} item)`).join(", ")}`
+            : "Nggak ada daftar (array) di balasan");
           cause = arrays.length
-            ? `Frontend membaca ${prop} dari nilai undefined. Bandingkan path yang dipakai di kode dengan path array di atas. Kemungkinan path-nya salah, atau data belum ada saat dibaca.`
-            : `Frontend mengharapkan array, tetapi response tidak memilikinya. Kontrak API dan kode frontend tidak cocok.`;
+            ? `Web-nya mau pakai ${prop}, tapi datanya undefined. Cocokin path di kode sama daftar di atas, mungkin salah alamat atau datanya belum siap.`
+            : "Web-nya ngarep dapet daftar, tapi server nggak ngirim. Frontend sama backend belum sepakat.";
           confidence = CONF.likely;
         } else if (prop) {
           const present = (dg.keys || []).includes(prop);
-          evidence.push(`Field '${prop}' ${present ? "ada" : "tidak ada"} di response (${(dg.keys || []).length} key diperiksa)`);
+          evidence.push(`Field '${prop}' ${present ? "ada" : "nggak ada"} di balasan (${(dg.keys || []).length} field dicek)`);
           if (!present) {
-            cause = `Kode membaca field '${prop}' yang tidak ada di response. Nama field atau struktur wrapper (data, props) berbeda.`;
+            cause = `Kode nyari field '${prop}', tapi server nggak ngirim itu. Cek nama field atau bungkusnya (data, props).`;
             confidence = CONF.likely;
           } else {
-            cause = "Field ada di response, tetapi nilainya undefined saat dibaca. Cek urutan async dan kondisi awal state.";
+            cause = "Field-nya ada, tapi masih undefined pas dibaca. Mungkin kebaca sebelum datanya siap.";
             confidence = CONF.check;
           }
         }
@@ -595,12 +681,12 @@
 
       add({
         key: `frontend|${key}`, severity, category: CATEGORY.frontend,
-        title: `Error JavaScript: ${key.length > 70 ? `${key.slice(0, 70)}…` : key}`,
-        summary: `${events.length} error JavaScript${e ? `, ${gap} ms setelah request ${e.method} ${parseUrl(e.url).path}` : ""}.`,
+        title: `Error di halaman: ${key.length > 70 ? `${key.slice(0, 70)}…` : key}`,
+        summary: `${events.length} error JavaScript${e ? `, muncul ${gap} ms setelah request ${e.method} ${parseUrl(e.url).path}` : ""}.`,
         evidence,
         cause, confidence,
-        action: "Buka stack trace di tab Console dan cocokkan dengan kode di baris tersebut.",
-        entries,
+        action: "Buka menu Error, klik pesannya buat lihat baris kodenya.",
+        entries: linked,
         consoleIds: events.map((x) => x.id)
       });
     }
@@ -634,7 +720,8 @@
   }
 
   root.MeowAnalyzer = {
-    analyze, relatedConsole, precedingRequest, parseUrl, normalizePath,
+    analyze, precedingRequest, consoleFor, parseUrl, normalizePath,
+    verdict, verdictFor, curl, redactUrl, redactBody, isSensitiveKey, SENSITIVE_HEADER,
     fmtBytes, fmtMs, clock, speed, isFailed, isCancelled, LIMITS, CATEGORY, CONF
   };
 })(typeof window !== "undefined" ? window : globalThis);

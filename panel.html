@@ -8,7 +8,7 @@
 </head>
 <body>
   <div class="shell">
-    <aside class="rail" aria-label="Navigasi">
+    <aside class="rail" aria-label="Menu">
       <div class="brand">
         <svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
           <defs><clipPath id="head"><path d="M6 14 7.5 4.5 13.5 9.5h5l6-5L26 14c1.3 1.7 2 3.6 2 5.6C28 25 22.6 28 16 28S4 25 4 19.6c0-2 .7-3.9 2-5.6Z"/></clipPath></defs>
@@ -21,21 +21,21 @@
           <circle cx="11.5" cy="18" r="1.4" fill="#34466F"/>
           <circle cx="20.5" cy="18" r="1.4" fill="#34466F"/>
         </svg>
-        <div class="brand-text"><b>Meowpector</b><span>Inspect. Debug. Ship.</span></div>
+        <div class="brand-text"><b>Meowpector</b><span>Cek. Temuin. Lapor.</span></div>
       </div>
 
       <nav class="nav">
-        <button class="nav-item" data-nav="network" aria-current="page"><span class="ico" data-icon="network"></span><span class="lbl">Network</span><span class="badge" data-badge="network"></span></button>
-        <button class="nav-item" data-nav="console"><span class="ico" data-icon="console"></span><span class="lbl">Console</span><span class="badge" data-badge="console"></span></button>
-        <button class="nav-item" data-nav="insights"><span class="ico" data-icon="insights"></span><span class="lbl">Insights</span><span class="badge" data-badge="insights"></span></button>
-        <button class="nav-item" data-nav="report"><span class="ico" data-icon="report"></span><span class="lbl">Bug report</span></button>
+        <button class="nav-item" data-nav="network" aria-current="page"><span class="ico" data-icon="network"></span><span class="lbl">Request</span><span class="badge" data-badge="network"></span></button>
+        <button class="nav-item" data-nav="console"><span class="ico" data-icon="console"></span><span class="lbl">Error</span><span class="badge" data-badge="console"></span></button>
+        <button class="nav-item" data-nav="insights"><span class="ico" data-icon="insights"></span><span class="lbl">Ringkasan</span><span class="badge" data-badge="insights"></span></button>
+        <button class="nav-item" data-nav="report"><span class="ico" data-icon="report"></span><span class="lbl">Lapor Bug</span></button>
       </nav>
 
       <div class="rail-card">
         <span class="rail-ico" data-icon="report"></span>
-        <p class="rail-title">Menemukan bug?</p>
-        <p class="rail-sub">Kumpulkan request, error, dan analisis dalam satu laporan.</p>
-        <button class="btn primary block" data-nav="report">Buat laporan</button>
+        <p class="rail-title">Nemu bug?</p>
+        <p class="rail-sub">Semua buktinya dikumpulin jadi satu laporan.</p>
+        <button class="btn primary block" data-nav="report">Bikin laporan</button>
       </div>
     </aside>
 
@@ -43,22 +43,24 @@
       <header class="topbar">
         <div class="status" id="status">
           <span class="rec-dot" id="recDot"></span>
-          <span id="recLabel">Recording</span>
+          <span id="recLabel">Lagi ngerekam</span>
           <span class="sep">·</span>
           <span id="reqCount">0 request</span>
           <span class="sep">·</span>
           <span class="mono" id="timer">00:00:00</span>
         </div>
         <div class="spacer"></div>
-        <label class="check" title="Simpan request saat halaman reload atau pindah">
-          <input type="checkbox" id="preserve"> Preserve log
+        <label class="check" title="Data nggak dihapus walau halaman di-reload atau pindah">
+          <input type="checkbox" id="preserve"> Simpan terus
         </label>
         <button class="btn" id="btnPause"></button>
-        <button class="btn" id="btnClear">Clear</button>
-        <button class="btn icon" id="btnPopout" title="Buka di tab" aria-label="Buka di tab"></button>
+        <button class="btn" id="btnClear">Hapus</button>
+        <button class="btn icon" id="btnPopout" title="Buka di tab gede" aria-label="Buka di tab gede"></button>
       </header>
 
-      <section class="cards" id="cards" aria-label="Ringkasan"></section>
+      <button type="button" class="verdict empty-v" id="verdict"></button>
+
+      <section class="cards" id="cards" aria-label="Angka penting"></section>
 
       <section class="view" data-view="network">
         <div class="toolbar">
@@ -66,8 +68,8 @@
           <select id="methodSel" aria-label="Method"></select>
           <label class="search">
             <span class="ico-sm" data-icon="search"></span>
-            <input id="q" type="search" placeholder="Cari URL, method, atau status" autocomplete="off" spellcheck="false"
-                   title="Beberapa kata harus cocok semua. Awali dengan - untuk mengecualikan.">
+            <input id="q" type="search" placeholder="Cari URL atau status" autocomplete="off" spellcheck="false"
+                   title="Bisa lebih dari satu kata. Kasih - di depan kata yang mau dibuang.">
           </label>
           <div class="seg" id="modeSeg" role="group" aria-label="Tampilan daftar"></div>
         </div>
@@ -81,7 +83,7 @@
       <section class="view" data-view="console" hidden>
         <div class="toolbar">
           <div class="seg" id="levelSeg" role="group" aria-label="Level"></div>
-          <label class="check"><input type="checkbox" id="onlyRelated"> Hanya terkait request terpilih</label>
+          <label class="check"><input type="checkbox" id="onlyRelated"> Cuma dari request yang dipilih</label>
           <label class="search">
             <span class="ico-sm" data-icon="search"></span>
             <input id="consoleQ" type="search" placeholder="Cari pesan error" autocomplete="off" spellcheck="false">

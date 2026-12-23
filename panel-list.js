@@ -5,8 +5,6 @@
   const A = root.MeowAnalyzer;
   const { $, esc, icon, state: S } = { $: MP.$, esc: MP.esc, icon: MP.icon, state: MP.state };
 
-  const SENS_HEADER = /^(authorization|proxy-authorization|cookie|set-cookie|x-api-key)$/i;
-  const SENS_KEY = /^(access_?token|id_?token|refresh_?token|token|api_?key|apikey|client_?secret|secret|password|passwd|pwd|session_?id)$/i;
   const SHOW_LIMIT = 200 * 1024;
 
   const METHOD_CLASS = { GET: "m-get", POST: "m-post", PUT: "m-put", PATCH: "m-patch", DELETE: "m-delete" };
@@ -24,7 +22,7 @@
 
   const flagHtml = (entry) => {
     const w = MP.worst(MP.findingsFor(entry.id));
-    return w ? `<span class="flag ${w}" title="${w === "critical" ? "Ada masalah kritis" : "Ada peringatan"}"></span>` : "";
+    return w ? `<span class="flag ${w}" title="${w === "critical" ? "Ada masalah serius" : "Ada yang perlu dicek"}"></span>` : "";
   };
 
   function pathHtml(e) {
@@ -44,12 +42,12 @@
       { value: "all", label: "Semua", count: counts.all },
       { value: "err", label: "Gagal", count: counts.err },
       { value: "slow", label: "Lambat", count: counts.slow },
-      { value: "pend", label: "Berjalan", count: counts.pend }
+      { value: "pend", label: "Loading", count: counts.pend }
     ], S.statusFilter, (v) => { S.statusFilter = v; MP.renderNetwork(); });
 
     MP.segButtons($("#modeSeg"), [
       { value: "list", label: "Daftar" },
-      { value: "timeline", label: "Timeline" }
+      { value: "timeline", label: "Urutan" }
     ], S.listMode, (v) => { S.listMode = v; MP.renderNetwork(); });
 
     const sel = $("#methodSel");
@@ -57,7 +55,7 @@
     const key = methods.join(",");
     if (sel.dataset.key !== key) {
       sel.dataset.key = key;
-      sel.innerHTML = `<option value="all">Semua metode</option>` + methods.map((m) => `<option value="${m}">${m}</option>`).join("");
+      sel.innerHTML = `<option value="all">Semua jenis</option>` + methods.map((m) => `<option value="${m}">${m}</option>`).join("");
     }
     sel.value = methods.includes(S.method) ? S.method : "all";
     S.method = sel.value;
@@ -74,20 +72,20 @@
       return `<div class="empty">
         <span class="glyph" style="width:44px;height:44px;color:var(--line-strong)">${icon("cat")}</span>
         <h3>Belum ada request</h3>
-        <p>Fetch, XHR, form, dan redirect dari halaman ini akan muncul di sini.</p>
-        <button class="btn" data-act="reload">${icon("reload")}<span>Muat ulang halaman</span></button>
+        <p>Pakai web-nya kayak biasa. Tiap kali dia ngobrol sama server, muncul di sini.</p>
+        <button class="btn" data-act="reload">${icon("reload")}<span>Reload halaman</span></button>
       </div>`;
     }
     return `<div class="empty">
-      <h3>Tidak ada yang cocok</h3>
-      <p>Coba ubah filter status, metode, atau kata pencarian.</p>
+      <h3>Nggak ada yang cocok</h3>
+      <p>Coba ganti filter atau kata carinya.</p>
       <button class="btn" data-reset="1">Reset filter</button>
     </div>`;
   }
 
   function renderList(list) {
     const pane = $("#listPane");
-    const head = `<div class="thead"><span>Metode</span><span>URL</span><span class="r">Status</span><span class="r">Waktu</span><span class="r">Ukuran</span></div>`;
+    const head = `<div class="thead"><span>Jenis</span><span>Alamat (URL)</span><span class="r">Status</span><span class="r">Lama</span><span class="r">Ukuran</span></div>`;
     if (!MP.entries().length) {
       pane.innerHTML = head + `<div class="rows">${emptyState("none")}</div>`;
       return;
@@ -140,7 +138,7 @@
       const width = Math.max(0.5, pos(end) - left);
       const tone = MP.statusTone(e);
       const barTone = tone === "err" ? "err" : tone === "pend" || tone === "unknown" ? "pend" : "ok";
-      const attributed = conList.filter((c) => A.precedingRequest(c, [e]) === e && c.ts >= e.startTs && c.ts <= end + 3000);
+      const attributed = A.consoleFor(e, conList, MP.entries());
       const dots = attributed.map((c) =>
         `<span class="tl-dot ${c.level === "error" || c.level === "uncaught" || c.level === "rejection" ? "crit" : "warn"}" style="left:${pos(c.ts).toFixed(2)}%" title="${esc(c.message.slice(0, 120))}" data-cid="${c.id}"></span>`
       ).join("");
@@ -152,9 +150,9 @@
     }).join("");
 
     pane.innerHTML = `<div class="tl">
-      <div class="tl-head"><span>Request</span><div class="tl-axis"><span>0 ms</span><span>${A.fmtMs(span / 2)}</span><span>${A.fmtMs(span)}</span></div><span class="r">Durasi</span></div>
-      <div class="tl-row" title="Error JavaScript pada waktu yang sama">
-        <div class="tl-label"><span class="tl-konsol">Console error</span></div>
+      <div class="tl-head"><span>Request</span><div class="tl-axis"><span>0 ms</span><span>${A.fmtMs(span / 2)}</span><span>${A.fmtMs(span)}</span></div><span class="r">Lama</span></div>
+      <div class="tl-row" title="Titik merah = error di halaman">
+        <div class="tl-label"><span class="tl-konsol">Error di halaman</span></div>
         <div class="tl-track">${laneDots}</div>
         <span class="tl-time">${errors.length}</span>
       </div>
@@ -164,17 +162,19 @@
 
   // ---------- detail ----------
 
+  MP.SEV = { critical: "Parah", warning: "Cek dulu", info: "Saran" };
+
   MP.findingCard = (f) => {
-    const sevLabel = { critical: "Kritis", warning: "Peringatan", info: "Info" }[f.severity] || f.severity;
+    const sevLabel = MP.SEV[f.severity] || f.severity;
     const conf = A.CONF[f.confidence] || f.confidence;
-    const pasti = conf === "Pasti" ? "pasti" : "";
+    const pasti = conf === A.CONF.sure ? "pasti" : "";
     const ev = (f.evidence || []).map((x) => `<li>${esc(x)}</li>`).join("");
     return `<div class="finding ${esc(f.severity)}">
       <div class="f-title"><span class="sev ${esc(f.severity)}">${sevLabel}</span><span>${esc(f.title)}</span><span class="conf ${pasti}">${esc(conf)}</span></div>
       <p class="f-sum">${esc(f.summary)}</p>
       ${ev ? `<ul class="f-ev">${ev}</ul>` : ""}
-      ${f.cause ? `<div class="f-block"><b>Penyebab</b> ${esc(f.cause)}</div>` : ""}
-      ${f.action ? `<div class="f-act"><b>Langkah</b> ${esc(f.action)}</div>` : ""}
+      ${f.cause ? `<div class="f-block"><b>Kenapa?</b> ${esc(f.cause)}</div>` : ""}
+      ${f.action ? `<div class="f-act"><b>Coba ini:</b> ${esc(f.action)}</div>` : ""}
     </div>`;
   };
 
@@ -196,35 +196,26 @@
     return out + esc(raw.slice(last));
   };
 
-  const maskDeep = (v) => {
-    if (Array.isArray(v)) return v.map(maskDeep);
-    if (v && typeof v === "object") {
-      const out = {};
-      for (const [k, x] of Object.entries(v)) out[k] = SENS_KEY.test(k) ? "••••••" : maskDeep(x);
-      return out;
-    }
-    return v;
-  };
-
   // Shows JSON if it parses, otherwise the raw text. Caps very large bodies for the view only.
   function bodyBlock(text, opts = {}) {
     if (text == null) return "";
+    if (opts.mask && !S.reveal) text = A.redactBody(text, "••••••");
     const big = text.length > SHOW_LIMIT;
     const shown = big ? text.slice(0, SHOW_LIMIT) : text;
     let obj;
     try { obj = JSON.parse(shown); } catch (_) { obj = undefined; }
     // A truncated body is never valid JSON, so it is shown as plain text.
     const html = obj !== undefined && !big
-      ? MP.highlightJson(!S.reveal && opts.mask ? maskDeep(obj) : obj)
+      ? MP.highlightJson(obj)
       : esc(shown);
-    const note = big ? `<p class="note">Menampilkan ${A.fmtBytes(SHOW_LIMIT)} pertama dari ${A.fmtBytes(text.length)}.</p>` : "";
+    const note = big ? `<p class="note">Yang ditampilin cuma ${A.fmtBytes(SHOW_LIMIT)} pertama dari ${A.fmtBytes(text.length)}.</p>` : "";
     return `<pre class="code">${html}</pre>${note}`;
   }
 
   function maskedRows(list, isSensitive) {
     return list.map((h) => {
       const hidden = isSensitive(h.name) && !S.reveal;
-      const value = hidden ? `<span class="masked">•••••• tersembunyi</span>` : esc(h.value);
+      const value = hidden ? `<span class="masked">•••••• diumpetin</span>` : esc(h.value);
       return `<tr><td class="hn">${esc(h.name)}</td><td class="hv">${value}</td><td class="hc">${MP.copyBtn(h.value, `Salin ${h.name}`)}</td></tr>`;
     }).join("");
   }
@@ -236,23 +227,23 @@
     if (!e) {
       pane.innerHTML = `<div class="empty">
         <span class="glyph" style="width:44px;height:44px;color:var(--line-strong)">${icon("cat")}</span>
-        <h3>Pilih request</h3>
-        <p>Klik satu baris untuk melihat analisis, header, payload, dan response.</p>
+        <h3>Pilih salah satu</h3>
+        <p>Klik barisnya, nanti keliatan oke atau nggak, plus apa yang dikirim dan dibales.</p>
       </div>`;
       return;
     }
     const d = S.detail && S.detail.id === e.id ? S.detail : null;
     const p = parts(e.url);
     const tone = MP.statusTone(e);
-    const statusLabel = e.state === "pending" ? "Berjalan" : MP.statusText(e) === "batal" ? "Dibatalkan" : e.status ? `${e.status}${e.statusText ? " " + e.statusText : ""}` : "Gagal";
+    const statusLabel = e.state === "pending" ? "Loading" : MP.statusText(e) === "batal" ? "Dibatalin" : e.status ? `${e.status}${e.statusText ? " " + e.statusText : ""}` : "Gagal";
     const fnd = MP.findingsFor(e.id);
-    const related = MP.consoles().filter((c) => c.level !== "warn" && A.relatedConsole(e, [c]).length);
+    const related = A.consoleFor(e, MP.consoles(), MP.entries());
     const tabs = [
-      { id: "overview", label: "Ringkasan", dot: MP.worst(fnd) },
+      { id: "overview", label: "Kesimpulan", dot: MP.worst(fnd) },
       { id: "headers", label: "Header" },
-      { id: "payload", label: "Payload" },
-      { id: "response", label: "Response" },
-      { id: "timeline", label: "Timeline", dot: related.length ? "critical" : null }
+      { id: "payload", label: "Dikirim" },
+      { id: "response", label: "Balasan" },
+      { id: "timeline", label: "Waktu", dot: related.some((c) => c.level !== "warn") ? "critical" : null }
     ];
 
     const bodyScroll = pane.querySelector(".d-body");
@@ -261,7 +252,7 @@
 
     const head = `<div class="d-head">
       <div class="d-top">
-        <button class="icon-btn back" data-act="close" title="Kembali ke daftar" aria-label="Kembali">${icon("back")}</button>
+        <button class="icon-btn back" data-act="close" title="Balik ke daftar" aria-label="Balik">${icon("back")}</button>
         ${MP.methodPill(e.method)}
         <span class="d-url" title="${esc(e.url)}"><span class="p-host">${esc(p.host)}</span>${esc(p.path)}<span class="p-qs">${esc(p.qs)}</span></span>
         <button class="icon-btn" data-act="copy-url" title="Salin URL" aria-label="Salin URL">${icon("copy")}</button>
@@ -269,12 +260,12 @@
       </div>
       <div class="d-meta">
         <span class="pill ${tone}">${esc(statusLabel)}</span>
-        <span>${e.durationMs != null ? A.fmtMs(e.durationMs) : "berjalan"}</span>
+        <span>${e.durationMs != null ? A.fmtMs(e.durationMs) : "loading"}</span>
         <span>${A.fmtBytes(e.size)}</span>
         <span>${A.clock(e.startTs)}</span>
         <div class="d-actions">
           <button class="btn sm" data-act="copy-curl">cURL</button>
-          <button class="btn sm primary" data-act="to-report">Buat laporan</button>
+          <button class="btn sm primary" data-act="to-report">Lapor bug</button>
         </div>
       </div>
     </div>`;
@@ -284,7 +275,7 @@
     ).join("")}</nav>`;
 
     let body;
-    if (!d) body = `<div class="empty"><span class="spinner"></span><p>Memuat detail…</p></div>`;
+    if (!d) body = `<div class="empty"><span class="spinner"></span><p>Bentar, lagi diambil…</p></div>`;
     else if (S.detailTab === "overview") body = renderOverview(e, d, fnd, related);
     else if (S.detailTab === "headers") body = renderHeaders(d);
     else if (S.detailTab === "payload") body = renderPayload(d);
@@ -305,23 +296,25 @@
     ];
     if (redirects.length) {
       rows.push(["Redirect", redirects.map((r) => `${r.status} → ${esc(parts(r.to).path)}`).join("<br>"), null]);
-      rows.push(["Final", esc(d.finalUrl || e.finalUrl || ""), d.finalUrl || e.finalUrl || null]);
+      rows.push(["Tujuan akhir", esc(d.finalUrl || e.finalUrl || ""), d.finalUrl || e.finalUrl || null]);
     }
-    rows.push(["Auth", d.auth ? "Authorization dikirim" : "Tidak ada Authorization", null]);
-    rows.push(["Cookie", d.cookie ? "Cookie dikirim" : "Tidak ada Cookie", null]);
+    rows.push(["Token login", d.auth ? "Dikirim (Authorization)" : "Nggak dikirim", null]);
+    rows.push(["Cookie", d.cookie ? "Dikirim" : "Nggak dikirim", null]);
     if (d.retryAfter || e.retryAfter) rows.push(["Retry-After", esc(d.retryAfter || e.retryAfter), null]);
     if (e.error) rows.push(["Error", esc(e.error), e.error]);
 
     const f = fnd.length
       ? fnd.map(MP.findingCard).join("")
-      : `<div class="clean">${icon("ok")}<span>Tidak ada masalah terdeteksi pada request ini.</span></div>`;
+      : `<div class="clean">${icon("ok")}<span>Nggak nemu masalah di request ini.</span></div>`;
+    const v = A.verdictFor(e, fnd, related);
 
     const consoleRow = related.length
-      ? `<div class="block"><div class="block-head"><h4>Console terkait</h4><span class="meta">${related.length} event</span><span class="spacer"></span><button class="subtle-btn" data-act="go-console">Lihat semua</button></div>
+      ? `<div class="block"><div class="block-head"><h4>Error yang muncul habis ini</h4><span class="meta">${related.length}</span><span class="spacer"></span><button class="subtle-btn" data-act="go-console">Lihat semua</button></div>
          <div class="c-list">${related.slice(0, 3).map((c) => `<div class="c-item" data-cid="${c.id}"><span class="t">${A.clock(c.ts)}</span><span class="lvl ${c.level}">${esc(c.level)}</span><span class="msg">${esc(c.message.split("\n")[0])}</span></div>`).join("")}</div></div>`
       : "";
 
-    return `<div class="block"><div class="block-head"><h4>Analisis</h4>${fnd.length ? `<span class="meta">${fnd.length} temuan</span>` : ""}</div>${f}</div>
+    return `<div class="verdict ${v.level}"><span aria-hidden="true">${v.icon}</span><b>${v.title}</b></div>
+      <div class="block"><div class="block-head"><h4>Hasil cek</h4>${fnd.length ? `<span class="meta">${fnd.length} temuan</span>` : ""}</div>${f}</div>
       ${consoleRow}
       <div class="block"><div class="block-head"><h4>Detail</h4></div>${MP.kv(rows)}</div>`;
   }
@@ -329,12 +322,12 @@
   function renderHeaders(d) {
     const req = d.reqHeaders || [];
     const res = d.resHeaders || [];
-    const toggle = `<button class="subtle-btn" data-act="reveal">${S.reveal ? "Sembunyikan nilai" : "Tampilkan nilai sensitif"}</button>`;
+    const toggle = `<button class="subtle-btn" data-act="reveal">${S.reveal ? "Umpetin lagi" : "Tampilin yang rahasia"}</button>`;
     const table = (list, isSens) => list.length
       ? `<table class="headers">${maskedRows(list, isSens)}</table>`
-      : `<p class="muted">Tidak ada header.</p>`;
-    return `<div class="block"><div class="block-head"><h4>Request headers</h4><span class="meta">${req.length}</span><span class="spacer"></span>${toggle}</div>${table(req, (n) => SENS_HEADER.test(n))}</div>
-      <div class="block"><div class="block-head"><h4>Response headers</h4><span class="meta">${res.length}</span></div>${table(res, (n) => SENS_HEADER.test(n))}</div>`;
+      : `<p class="muted">Nggak ada header.</p>`;
+    return `<div class="block"><div class="block-head"><h4>Header yang dikirim</h4><span class="meta">${req.length}</span><span class="spacer"></span>${toggle}</div>${table(req, (n) => A.SENSITIVE_HEADER.test(n))}</div>
+      <div class="block"><div class="block-head"><h4>Header balasan</h4><span class="meta">${res.length}</span></div>${table(res, (n) => A.SENSITIVE_HEADER.test(n))}</div>`;
   }
 
   function renderPayload(d) {
@@ -343,20 +336,20 @@
     const ct = (d.reqHeaders || []).find((h) => h.name.toLowerCase() === "content-type");
     let html = "";
     if (q.length) {
-      html += `<div class="block"><div class="block-head"><h4>Query parameters</h4><span class="meta">${q.length}</span></div>
+      html += `<div class="block"><div class="block-head"><h4>Parameter di URL</h4><span class="meta">${q.length}</span></div>
         <table class="params">${q.map(([k, v]) => {
-          const hide = /^(access_?token|token|api_?key|secret|password|session_?id)$/i.test(k) && !S.reveal;
-          return `<tr><td>${esc(k)}</td><td>${hide ? `<span class="masked">•••••• tersembunyi</span>` : esc(v)}</td></tr>`;
+          const hide = A.isSensitiveKey(k) && !S.reveal;
+          return `<tr><td>${esc(k)}</td><td>${hide ? `<span class="masked">•••••• diumpetin</span>` : esc(v)}</td></tr>`;
         }).join("")}</table></div>`;
     }
     if (d.reqForm && d.reqForm.length) {
-      html += `<div class="block"><div class="block-head"><h4>Form data</h4><span class="meta">${d.reqForm.length} field${ct ? ` · ${esc(ct.value.split(";")[0])}` : ""}</span></div>
-        <table class="params">${d.reqForm.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join("")}</table>
-        <details class="raw"><summary>Raw body</summary>${bodyBlock(d.reqBody || "", { mask: false })}</details></div>`;
+      html += `<div class="block"><div class="block-head"><h4>Isian form</h4><span class="meta">${d.reqForm.length} field${ct ? ` · ${esc(ct.value.split(";")[0])}` : ""}</span></div>
+        <table class="params">${d.reqForm.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${A.isSensitiveKey(k) && !S.reveal ? '<span class="masked">•••••• diumpetin</span>' : esc(v)}</td></tr>`).join("")}</table>
+        <details class="raw"><summary>Versi mentah</summary>${bodyBlock(d.reqBody || "", { mask: true })}</details></div>`;
     } else if (d.reqBody) {
-      html += `<div class="block"><div class="block-head"><h4>Request body</h4><span class="meta">${ct ? esc(ct.value.split(";")[0]) : "teks"}</span><span class="spacer"></span>${MP.copyBtn(d.reqBody, "Salin body")}</div>${bodyBlock(d.reqBody, { mask: true })}</div>`;
+      html += `<div class="block"><div class="block-head"><h4>Data yang dikirim</h4><span class="meta">${ct ? esc(ct.value.split(";")[0]) : "teks"}</span><span class="spacer"></span>${MP.copyBtn(d.reqBody, "Salin data")}</div>${bodyBlock(d.reqBody, { mask: true })}</div>`;
     }
-    if (!html) html = `<div class="empty"><h3>Tidak ada query atau body</h3><p>Request ini tidak mengirim query parameter maupun body.</p></div>`;
+    if (!html) html = `<div class="empty"><h3>Nggak ngirim apa-apa</h3><p>Request ini cuma "nanya", nggak bawa data tambahan.</p></div>`;
     return html;
   }
 
@@ -364,15 +357,15 @@
     const redirects = d.redirects || [];
     let note = "";
     if (redirects.length) {
-      note = `<p class="note" style="color:var(--navy)">Diterima dari <b>${esc(parts(d.finalUrl || d.url).path)}</b> setelah redirect ${redirects.map((r) => r.status).join(" → ")}. Body di bawah adalah response akhir.</p>`;
+      note = `<p class="note" style="color:var(--navy)">Sempet dialihin (redirect ${redirects.map((r) => r.status).join(" → ")}) ke <b>${esc(parts(d.finalUrl || d.url).path)}</b>. Yang di bawah ini balasan terakhirnya.</p>`;
     }
     const keys = d.digest && d.digest.keys && d.digest.keys.length
-      ? `<p class="muted" style="margin:0 0 10px">Kunci teratas: ${d.digest.keys.slice(0, 12).map((k) => `<span class="mono">${esc(k)}</span>`).join(", ")}</p>`
+      ? `<p class="muted" style="margin:0 0 10px">Field yang ada: ${d.digest.keys.slice(0, 12).map((k) => `<span class="mono">${esc(k)}</span>`).join(", ")}</p>`
       : "";
-    if (d.state === "pending") return `${note}<div class="empty"><span class="spinner"></span><p>Menunggu response.</p></div>`;
-    if (d.bodySkipped) return `${note}<div class="empty"><h3>Body tidak ditangkap</h3><p>Tipe konten tidak didukung atau ukurannya terlalu besar.</p></div>`;
-    if (d.resBody == null) return `${note}<div class="empty"><h3>Body tidak tersedia</h3><p>Response ini tidak memiliki body.</p></div>`;
-    return `${note}<div class="block"><div class="block-head"><h4>Response body</h4><span class="meta">${A.fmtBytes(d.size)}${d.truncated || d.bodyTruncated ? " · dipotong" : ""}</span><span class="spacer"></span>${MP.copyBtn(d.resBody, "Salin response")}</div>${keys}${bodyBlock(d.resBody, { mask: true })}</div>`;
+    if (d.state === "pending") return `${note}<div class="empty"><span class="spinner"></span><p>Nunggu balasan server.</p></div>`;
+    if (d.bodySkipped) return `${note}<div class="empty"><h3>Isinya nggak direkam</h3><p>Tipenya file/stream, atau kegedean.</p></div>`;
+    if (d.resBody == null) return `${note}<div class="empty"><h3>Balasannya kosong</h3><p>Nggak ada isi yang kerekam. Kalau harusnya ada, coba reload halaman.</p></div>`;
+    return `${note}<div class="block"><div class="block-head"><h4>Balasan server</h4><span class="meta">${A.fmtBytes(d.size)}${d.truncated || d.bodyTruncated ? " · dipotong" : ""}</span><span class="spacer"></span>${MP.copyBtn(d.resBody, "Salin balasan")}</div>${keys}${bodyBlock(d.resBody, { mask: true })}</div>`;
   }
 
   function renderTimelineTab(e, d, related) {
@@ -381,31 +374,35 @@
     const total = (ttfb || 0) + (dl || 0);
     let bar = "";
     if (e.state === "pending") {
-      bar = `<p class="muted">Request masih berjalan. Timeline akan lengkap setelah selesai.</p>`;
+      bar = `<p class="muted">Masih loading. Rinciannya muncul kalau udah kelar.</p>`;
     } else if (ttfb != null) {
       const wPct = total ? (ttfb / total) * 100 : 50;
       bar = `<div class="phases" aria-label="Fase request">
-          <div class="phase wait" style="width:${wPct.toFixed(1)}%">Menunggu server</div>
-          <div class="phase dl" style="width:${(100 - wPct).toFixed(1)}%">Unduh</div>
+          <div class="phase wait" style="width:${wPct.toFixed(1)}%">Nunggu server</div>
+          <div class="phase dl" style="width:${(100 - wPct).toFixed(1)}%">Download</div>
         </div>
         <div class="phase-legend">
-          <span><i style="background:var(--navy)"></i>Menunggu server ${A.fmtMs(ttfb)}</span>
-          <span><i style="background:var(--ginger)"></i>Unduh ${A.fmtMs(dl)}</span>
+          <span><i style="background:var(--navy)"></i>Nunggu server ${A.fmtMs(ttfb)}</span>
+          <span><i style="background:var(--ginger)"></i>Download ${A.fmtMs(dl)}</span>
           <span><b>Total ${A.fmtMs(e.durationMs)}</b></span>
         </div>`;
     } else {
-      bar = `<p class="muted">Rincian fase tidak tersedia untuk request ini.</p>`;
+      bar = `<p class="muted">Rincian waktunya nggak kerekam.</p>`;
     }
     const cons = related.length
       ? `<div class="c-list">${related.map((c) => `<div class="c-item" data-cid="${c.id}"><span class="t">${A.clock(c.ts)}</span><span class="lvl ${c.level}">${esc(c.level)}</span><span class="msg">${esc(c.message.split("\n")[0])}</span></div>`).join("")}</div>`
-      : `<p class="muted">Tidak ada error console dalam jendela waktu request ini.</p>`;
-    return `<div class="block"><div class="block-head"><h4>Fase request</h4></div>${bar}</div>
-      <div class="block"><div class="block-head"><h4>Console di sekitar request</h4><span class="meta">${related.length}</span></div>${cons}</div>`;
+      : `<p class="muted">Nggak ada error yang muncul habis request ini.</p>`;
+    return `<div class="block"><div class="block-head"><h4>Lamanya di mana?</h4></div>${bar}</div>
+      <div class="block"><div class="block-head"><h4>Error yang muncul habis ini</h4><span class="meta">${related.length}</span></div>${cons}</div>`;
   }
 
   // Console jump from a detail or timeline marker: open Console with that event selected.
   MP.jumpToConsole = (cid) => {
     S.consoleSel = cid;
+    S.level = "all";
+    S.consoleQ = "";
+    S.onlyRelated = false;
+    $("#consoleQ").value = "";
     MP.setView("console");
   };
 
